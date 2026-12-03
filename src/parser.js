@@ -136,6 +136,40 @@ const CITY_COUNTRY = {
 const AGENCY_ALIASES = {
   ACER: 'Agency for the Cooperation of Energy Regulators',
   AMLA: 'Anti-Money Laundering Authority',
+  'CBE JU': 'Circular Bio-based Europe Joint Undertaking',
+  CDT: 'Translation Centre for the Bodies of the European Union',
+  CINEA: 'European Climate, Infrastructure and Environment Executive Agency',
+  'CLEAN AVIATION JU': 'Clean Aviation Joint Undertaking',
+  'CLEAN HYDROGEN JU': 'Clean Hydrogen Partnership',
+  CJEU: 'Court of Justice of the European Union',
+  COR: 'European Committee of the Regions',
+  CPVO: 'Community Plant Variety Office',
+  EACEA: 'European Education and Culture Executive Agency',
+  EBA: 'European Banking Authority',
+  ECA: 'European Court of Auditors',
+  ECB: 'European Central Bank',
+  EDPS: 'European Data Protection Supervisor',
+  EEAS: 'European External Action Service',
+  EESC: 'European Economic and Social Committee',
+  EFCA: 'European Fisheries Control Agency',
+  EFSA: 'European Food Safety Authority',
+  EIB: 'European Investment Bank',
+  EIF: 'European Investment Fund',
+  EIGE: 'European Institute for Gender Equality',
+  EISMEA: 'European Innovation Council and SMEs Executive Agency',
+  EIT: 'European Institute of Innovation and Technology',
+  EMSA: 'European Maritime Safety Agency',
+  EP: 'European Parliament',
+  EPPO: 'European Public Prosecutor\'s Office',
+  ERCEA: 'European Research Council Executive Agency',
+  ESMA: 'European Securities and Markets Authority',
+  EUROHPC: 'EuroHPC Joint Undertaking',
+  EUROJUST: 'European Union Agency for Criminal Justice Cooperation',
+  FRA: 'European Union Agency for Fundamental Rights',
+  HADEA: 'European Health and Digital Executive Agency',
+  REA: 'European Research Executive Agency',
+  SATCEN: 'European Union Satellite Centre',
+  SRB: 'Single Resolution Board',
   CEPOL: 'EU Agency for Law Enforcement Training',
   EASA: 'European Union Aviation Safety Agency',
   ECDC: 'European Centre for Disease Prevention and Control',
@@ -147,7 +181,7 @@ const AGENCY_ALIASES = {
   ELA: 'European Labour Authority',
   EMA: 'European Medicines Agency',
   ENISA: 'European Union Agency for Cybersecurity',
-  ERA: 'European Union Railways Agency',
+  ERA: 'European Union Agency for Railways',
   ETF: 'European Training Foundation',
   EUAA: 'European Union Agency for Asylum',
   EUDA: 'European Union Drugs Agency',
@@ -168,7 +202,8 @@ const AGENCY_ALIASES = {
 const ACRONYMS = new Set([
   'AD', 'AI', 'AST', 'CA', 'CEPOL', 'EC', 'ECB', 'ECDC', 'ECHA', 'EEA', 'EFTA',
   'EPSO', 'EU', 'EUAA', 'EUI', 'EUIPO', 'EUR', 'FG', 'F4E', 'HR', 'IT', 'JU',
-  'SC', 'SME', 'UK', 'UN', 'US', 'RTI', 'SESAR', 'ECDC',
+  'SC', 'SME', 'UK', 'UN', 'US', 'RTI', 'SESAR', 'EDA', 'CIS', 'ERA', 'EBA', 'EMA',
+  'ENISA', 'EUSPA', 'ELA', 'SRB', 'ICT', 'HQ',
 ]);
 
 const SMALL_WORDS = new Set(['and', 'at', 'for', 'in', 'of', 'on', 'or', 'the', 'to', 'with']);
@@ -197,6 +232,15 @@ function isRoundupTitle(value = '') {
 
 function stripLeadingEmoji(value = '') {
   return cleanText(value.replace(EMOJI_ONLY, ''));
+}
+
+// Roundups number their cards: "01 | 🇳🇱 Budget Officer", "01 🇮🇪 Research Officer", "Vacancy 03 · …".
+const TITLE_NUMBER = /^\s*(?:vacancy\s+)?\d{1,2}(?:\s*[|.):·–—-])?\s+/i;
+
+function stripTitlePrefix(value = '') {
+  let text = stripLeadingEmoji(value);
+  if (TITLE_NUMBER.test(text)) text = stripLeadingEmoji(text.replace(TITLE_NUMBER, ''));
+  return text;
 }
 
 function flagToCode(flag) {
@@ -237,7 +281,7 @@ function smartTitle(value) {
 }
 
 function cleanTitle(raw) {
-  let title = stripLeadingEmoji(raw)
+  let title = stripTitlePrefix(raw)
     .replace(/\s*\|\s*/g, ' | ')
     .trim();
   title = title
@@ -252,7 +296,7 @@ function titleCaseWords(value) {
 }
 
 function parseTitleParts(raw) {
-  const text = stripLeadingEmoji(raw);
+  const text = stripTitlePrefix(raw);
   const parts = text.split('|').map((part) => cleanText(part)).filter(Boolean);
   if (parts.length < 2) {
     return { role: cleanTitle(text), typeText: '', agencyText: '' };
@@ -287,7 +331,32 @@ function extractAgencyFromText(text) {
 }
 
 function extractLocationText(text) {
-  return fieldLine(text, '(?:Location|Place of employment)');
+  const labelled = fieldLine(text, '(?:Location|Place of employment|Duty station|Place)');
+  if (labelled) return labelled;
+  // Some layouts mark the place with a pin and no label: "📍 The Hague, Netherlands".
+  const pinned = text.match(/(?:^|\n)[^\n]*?\u{1F4CD}️?\s*([^|\n]+)/u);
+  return pinned ? cleanText(pinned[1]) : '';
+}
+
+const INSTITUTION_WORDS = /\b(?:European|Agency|Authority|Office|Commission|Council|Parliament|Court|Bank|Fund|Joint Undertaking|JU|Institute|Centre|Center|Foundation|Board|Committee|Service|Supervisor|Ombudsman|Partnership|Eurojust|Europol|Eurofound|Frontex)\b/i;
+
+// The employer often sits on its own line in card layouts: a ".vacancy-employer" paragraph,
+// "Vacancy 03 · Eurojust", "Contract Agent FG IV · EBA", or a bare institution name under the title.
+function extractEmployer($, $segment, fullText) {
+  const tagged = cleanText($segment.find('.vacancy-employer, .employer, .institution').first().text());
+  if (tagged) return tagged;
+  const lines = fullText.split('\n').map((line) => cleanText(line)).filter(Boolean);
+  for (const line of lines) {
+    const labelled = line.match(/^vacancy\s*\d+\s*[·•|–—-]\s*(.{2,120})$/i)
+      || line.match(/^(?:contract agent|temporary agent|assistant|administrator|seconded national expert)\b[^·•]*[·•]\s*(.{2,120})$/i);
+    if (labelled) return cleanText(labelled[1]);
+  }
+  for (const line of lines.slice(1, 4)) {
+    if (line.length > 160 || /[:€|]|\bEUR\b|\d/.test(line)) continue;
+    if (/\b(?:contract agent|temporary agent|rare vacancy)\b/i.test(line)) continue;
+    if (INSTITUTION_WORDS.test(line)) return line;
+  }
+  return '';
 }
 
 function extractDeadlineText(text) {
@@ -296,8 +365,13 @@ function extractDeadlineText(text) {
 
 function extractIndefinite(text) {
   const match = text.match(/Indefinite Contract Possibility\s*:\s*(✅|✔️?|☑️?|Yes|⛔|❌|✖️?|🚫|No)/iu);
-  if (!match) return null;
-  return !/no|⛔|❌|✖|🚫/iu.test(match[1]);
+  if (match) return !/no|⛔|❌|✖|🚫/iu.test(match[1]);
+  // Free-text variants: "✅ Possibility of an indefinite contract", "❌ No indefinite contract".
+  const line = text.split('\n').find((entry) => /indefinite/i.test(entry));
+  if (!line) return null;
+  if (/⛔|❌|✖|🚫|\bno\b|\bnot\b|\bwithout\b/iu.test(line)) return false;
+  if (/✅|✔|☑|\byes\b|\bpossib/iu.test(line)) return true;
+  return null;
 }
 
 function parseDeadline(raw, postDate) {
@@ -408,7 +482,7 @@ const CITY_ALIASES = {
 };
 
 function normalizeCity(value) {
-  const text = cleanText(value).replace(/[.,;]+$/, '');
+  const text = cleanText(String(value).replace(/[\p{Regional_Indicator}\p{Extended_Pictographic}️‍]/gu, '')).replace(/[.,;]+$/, '');
   if (!text) return '';
   const alias = CITY_ALIASES[text.toLowerCase()];
   if (alias) return alias;
@@ -538,7 +612,10 @@ function agencyShort(raw, explicitShort) {
   if (leading && AGENCY_ALIASES[leading[1]]) return leading[1];
   const parentheses = text.match(/\(([A-Z][A-Z0-9-]{1,9})\)/);
   if (parentheses) return parentheses[1];
+  const namedParentheses = text.match(/\(([A-Za-z][A-Za-z0-9 -]{1,20})\)\s*$/);
+  if (namedParentheses && AGENCY_ALIASES[namedParentheses[1].toUpperCase()]) return namedParentheses[1].toUpperCase();
   if (/^[A-Z0-9-]{2,10}$/.test(text)) return text;
+  if (AGENCY_ALIASES[text.toUpperCase()]) return text.toUpperCase();
   const lookup = Object.entries(AGENCY_ALIASES).find(([, name]) => name.toLowerCase() === text.toLowerCase());
   return lookup ? lookup[0] : '';
 }
@@ -618,7 +695,7 @@ function buildJob(rawTitle, options) {
     .join('\n');
   const flagMatch = `${rawTitle} ${fullText.slice(0, 120)}`.match(REGIONAL_FLAG);
   const flagCode = flagMatch ? flagToCode(flagMatch[0]) : null;
-  const agencyRaw = extractAgencyFromText(fullText) || agencyText || fallbackAgency;
+  const agencyRaw = extractAgencyFromText(fullText) || agencyText || extractEmployer($, segment, fullText) || fallbackAgency;
   const agency = resolveAgency(agencyRaw, agencyShort(agencyText || agencyRaw));
   const locationRaw = extractLocationText(fullText);
   const location = parseLocation(locationRaw, flagCode);
@@ -735,6 +812,14 @@ function parsePost(post) {
   const html = post.content?.rendered || '';
   if (!html) return [];
   const $ = load(html, null, false);
+  // Card layouts wrap one vacancy per <article>/<div>, sometimes with a label such as
+  // "Vacancy 03 · Eurojust" above the <h3>. Move the heading to the top of its card so
+  // everything in the card belongs to that vacancy's segment.
+  $('h3').each((_, heading) => {
+    const card = $(heading).parent();
+    const tag = (card.get(0)?.tagName || '').toLowerCase();
+    if (['article', 'div', 'section'].includes(tag) && card.find('h3').length === 1) card.prepend(heading);
+  });
   // WordPress may wrap blocks in groups or columns. Traverse structural containers
   // without flattening individual paragraphs, lists, or job metadata.
   function collectBlocks(parent) {

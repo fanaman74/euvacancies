@@ -370,8 +370,25 @@ async function runSync({ trigger = 'manual' } = {}) {
         }
       }
 
+      // A row whose every edition was just re-read, but which none of them produce any more,
+      // is left over from an older parse (e.g. before the parser learned a new layout).
+      // Only editions that parsed at least one job count, so a failed parse never empties the ledger.
+      const reparsedPostIds = postSummaries.filter((post) => post.jobs > 0).map((post) => post.id);
+      let removed = 0;
+      if (reparsedPostIds.length && uniqueFingerprints.length) {
+        const removedResult = await query(
+          `DELETE FROM jobs
+           WHERE cardinality(edition_ids) > 0
+             AND edition_ids <@ $1::bigint[]
+             AND NOT (fingerprint = ANY($2::text[]))`,
+          [reparsedPostIds, uniqueFingerprints],
+        );
+        removed = removedResult.rowCount || 0;
+      }
+
       const durationMs = Date.now() - startedAt;
       const meta = {
+        removed,
         uniqueJobs: uniqueFingerprints.length,
         posts: postSummaries,
         duplicateExamples,
@@ -394,6 +411,7 @@ async function runSync({ trigger = 'manual' } = {}) {
         inserted,
         updated,
         duplicatesSkipped,
+        removed,
         durationMs,
       };
       console.log('[sync]', summary);

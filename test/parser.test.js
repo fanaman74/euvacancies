@@ -162,3 +162,65 @@ test('indefinite contract emoji markers are recognised', () => {
   assert.equal(parsePost(post('❌'))[0].deadlineDate, '2027-01-10');
   assert.equal(parsePost(post('❌'))[0].deadlineText, '10 January 2027');
 });
+
+const cardPost = (html) => ({
+  id: 9,
+  date: '2026-11-28T20:00:00Z',
+  link: 'https://euemployment.eu/example/',
+  title: { rendered: '12 NEW EU institutions jobs 28/11/26' },
+  content: { rendered: html },
+});
+
+test('numbered card titles with a separate employer paragraph', () => {
+  const [job] = parsePost(cardPost(`<div class="eu-vacancies"><h2>Contract agents</h2>
+    <article class="vacancy-card"><h3 class="vacancy-title"><span>01</span> | 🇳🇱 Budget Officer | Contract Agent FG IV</h3>
+    <p class="vacancy-employer">European Union Agency for Criminal Justice Cooperation (Eurojust)</p>
+    <div class="vacancy-meta"><span>⏰ Deadline: 1 December</span>
+    <span>📍 The Hague, Netherlands</span></div>
+    <p class="contract-status yes">✅ Possibility of an indefinite contract</p>
+    <a href="https://eurojust.tal.net/job">View vacancy and apply</a></article>
+    <article class="vacancy-card"><h3 class="vacancy-title">02 | 🇵🇱 Officer | Contract Agent FG III</h3>
+    <p class="vacancy-employer">European Border and Coast Guard Agency (Frontex)</p></article></div>`));
+  assert.equal(job.title, 'Budget Officer');
+  assert.equal(job.agencyShort, 'EUROJUST');
+  assert.equal(job.agency, 'European Union Agency for Criminal Justice Cooperation');
+  assert.equal(job.locationCity, 'The Hague');
+  assert.equal(job.deadlineDate, '2026-12-01');
+  assert.equal(job.indefiniteContract, true);
+});
+
+test('employer taken from a "Vacancy NN · Agency" label above the title', () => {
+  const jobs = parsePost(cardPost(`<article><div>Vacancy 01 · European Banking Authority</div>
+    <h3>Specialist in Payments and Digitisation</h3><p>Contract Agent FG IV · EBA</p>
+    <div><div><strong>Deadline:</strong> 23 November 2026</div><div><strong>Location:</strong> Paris, France</div></div></article>
+    <article><div>Vacancy 02 · Eurojust</div><h3>Budget Officer</h3><p>Contract Agent FG IV · Eurojust</p>
+    <div><div><strong>Deadline:</strong> 1 December 2026</div></div></article>`));
+  assert.equal(jobs.length, 2);
+  assert.equal(jobs[0].agencyShort, 'EBA');
+  assert.equal(jobs[1].agencyShort, 'EUROJUST');
+  assert.equal(jobs[0].locationCity, 'Paris');
+});
+
+test('"01 🇮🇪 TITLE" cards with a bare institution line and "📍 Place:" labels', () => {
+  const [first] = parsePost(cardPost(`<h2>Contract Agents (FG III–FG IV)</h2>
+    <div><div><span>!!! Rare Vacancy !!!</span></div>
+    <h3><span>01</span>
+    🇮🇪 RESEARCH SUPPORT OFFICER <span>| Contract Agent FG IV</span></h3>
+    <p>European Foundation for the Improvement of Living and Working Conditions (EUROFOUND)</p>
+    <div><span>⏰ <strong>Deadline:</strong> 16 November</span>
+    <span>📍 <strong>Location:</strong> Dublin</span></div></div>
+    <div><h3>🇳🇱 1. HR Officer (Staff Matters) | Contract Agent FG IV</h3>
+    <p><strong>Agency:</strong> EMA – European Medicines Agency<br><strong>📍 Place:</strong> Amsterdam, Netherlands<br>
+    <strong>⏰ Deadline:</strong> 6 November 2026<br><strong>📄 Contract:</strong> Contract Agent FG IV | Indefinite possibility: ✅ Yes</p></div>`));
+  assert.equal(first.title, 'Research Support Officer');
+  assert.equal(first.agencyShort, 'EUROFOUND');
+  assert.equal(first.locationCity, 'Dublin');
+  const second = parsePost(cardPost(`<div><h3>🇳🇱 1. HR Officer (Staff Matters) | Contract Agent FG IV</h3>
+    <p><strong>Agency:</strong> EMA – European Medicines Agency<br><strong>📍 Place:</strong> Amsterdam, Netherlands<br>
+    <strong>⏰ Deadline:</strong> 6 November 2026<br><strong>📄 Contract:</strong> Contract Agent FG IV | Indefinite possibility: ✅ Yes</p></div>
+    <div><h3>🇳🇱 2. Other Officer | Contract Agent FG IV</h3><p><strong>Agency:</strong> EMA</p></div>`))[0];
+  assert.equal(second.title, 'HR Officer (Staff Matters)');
+  assert.equal(second.agencyShort, 'EMA');
+  assert.equal(second.locationCity, 'Amsterdam');
+  assert.equal(second.indefiniteContract, true);
+});
