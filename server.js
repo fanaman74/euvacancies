@@ -2,12 +2,13 @@
 
 require('dotenv').config();
 
+const crypto = require('node:crypto');
 const path = require('node:path');
 const express = require('express');
 const compression = require('compression');
 const { initDb, query, getPool } = require('./src/db');
-const { runSync, getLastSync } = require('./src/sync');
-const { startScheduler, getScheduleInfo, TIMEZONE } = require('./src/scheduler');
+const { runSync, getLastSync, waitForSync } = require('./src/sync');
+const { startScheduler, stopScheduler, getScheduleInfo, TIMEZONE } = require('./src/scheduler');
 const europeMap = require('./src/europe-map.json');
 const { isRoundupTitle, postTitleText } = require('./src/parser');
 const { linkedinSearch } = require('./src/linkedin-search');
@@ -29,7 +30,7 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '32kb' }));
 app.use(express.static(path.join(__dirname, 'public'), {
-  maxAge: 0,
+  maxAge: isProduction ? '10m' : 0,
   etag: true,
 }));
 
@@ -134,7 +135,7 @@ function safeJson(value) {
   return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
-async function loadSiteData() {
+async function buildSiteData() {
   const today = todayInLondon();
   const [jobsResult, lastSyncResult, lastSuccessResult] = await Promise.all([
     query(
@@ -330,6 +331,33 @@ async function loadSiteData() {
   };
 }
 
+// Rendering reads every stored job, so share one result across requests for a short time.
+const SITE_DATA_TTL_MS = 60_000;
+let siteDataCache = null;
+
+function loadSiteData() {
+  const today = todayInLondon();
+  if (siteDataCache && siteDataCache.today === today && Date.now() - siteDataCache.at < SITE_DATA_TTL_MS) {
+    return siteDataCache.promise;
+  }
+  const promise = buildSiteData();
+  siteDataCache = { at: Date.now(), today, promise };
+  promise.catch(() => {
+    if (siteDataCache?.promise === promise) siteDataCache = null;
+  });
+  return promise;
+}
+
+function clearSiteDataCache() {
+  siteDataCache = null;
+}
+
+function secretMatches(provided, expected) {
+  const a = crypto.createHash('sha256').update(String(provided)).digest();
+  const b = crypto.createHash('sha256').update(String(expected)).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
 app.get('/', async (req, res, next) => {
   try {
     const data = await loadSiteData();
@@ -350,7 +378,8 @@ app.get('/healthz', async (req, res) => {
     await query('SELECT 1');
     res.json({ ok: true, time: new Date().toISOString() });
   } catch (error) {
-    res.status(503).json({ ok: false, error: error.message });
+    console.error('[healthz]', error);
+    res.status(503).json({ ok: false, error: isProduction ? 'Database unavailable' : error.message });
   }
 });
 
@@ -373,12 +402,20 @@ app.get('/api/jobs', async (req, res, next) => {
 
 app.get('/api/sync', async (req, res, next) => {
   try {
-    const data = await loadSiteData();
+    const [lastSync, lastSuccessResult] = await Promise.all([
+      getLastSync(),
+      query(
+        `SELECT id, finished_at, duration_ms, posts_scanned, jobs_found, inserted, updated, duplicates_skipped
+         FROM sync_runs WHERE status = 'success'
+         ORDER BY finished_at DESC NULLS LAST LIMIT 1`,
+      ),
+    ]);
+    const schedule = getScheduleInfo();
     res.json({
-      lastSync: data.lastSync,
-      lastSuccess: data.lastSuccess,
-      nextRun: data.schedule.nextRun,
-      schedule: { expression: data.schedule.expression, timezone: data.schedule.timezone },
+      lastSync,
+      lastSuccess: lastSuccessResult.rows[0] || null,
+      nextRun: schedule.nextRun,
+      schedule: { expression: schedule.expression, timezone: schedule.timezone },
     });
   } catch (error) {
     next(error);
@@ -392,12 +429,13 @@ app.post('/api/sync', async (req, res, next) => {
     return;
   }
   const authorization = req.get('authorization') || '';
-  if (authorization !== `Bearer ${secret}`) {
+  if (!secretMatches(authorization, `Bearer ${secret}`)) {
     res.status(401).json({ error: 'Unauthorized' });
     return;
   }
   try {
     const result = await runSync({ trigger: 'manual' });
+    clearSiteDataCache();
     res.json(result);
   } catch (error) {
     next(error);
@@ -411,7 +449,7 @@ app.use((req, res) => {
 app.use((error, req, res, next) => {
   console.error('[server]', error);
   if (req.path.startsWith('/api/')) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: isProduction ? 'Internal server error' : error.message });
     return;
   }
   res.status(500).render('error', {
@@ -429,11 +467,11 @@ async function boot() {
   const lastFinished = lastSuccess.rows[0]?.finished_at ? new Date(lastSuccess.rows[0].finished_at).getTime() : 0;
   const stale = !lastFinished || Date.now() - lastFinished > 20 * 60 * 60 * 1000;
 
-  startScheduler();
+  startScheduler({ onComplete: clearSiteDataCache });
 
   if (rows[0].count === 0 || stale) {
     console.log('[boot] vacancy ledger is empty or stale; starting a sync');
-    runSync({ trigger: 'startup' }).catch((error) => console.error('[boot] initial sync failed', error));
+    runSync({ trigger: 'startup' }).then(clearSiteDataCache).catch((error) => console.error('[boot] initial sync failed', error));
   }
 
   const server = app.listen(PORT, '0.0.0.0', () => {
@@ -443,12 +481,15 @@ async function boot() {
 
   const shutdown = async (signal) => {
     console.log(`[server] ${signal} received; shutting down`);
+    stopScheduler();
+    setTimeout(() => process.exit(1), 25_000).unref();
     server.close(async () => {
+      // Let a running sync finish so its run is recorded and the advisory lock released.
+      await waitForSync();
       const { closeDb } = require('./src/db');
       await closeDb().catch(() => {});
       process.exit(0);
     });
-    setTimeout(() => process.exit(1), 10_000).unref();
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));

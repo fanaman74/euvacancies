@@ -20,3 +20,9 @@ test('guest cards decode text and accept only LinkedIn job links', () => {
   assert.equal(jobs[0].link, 'https://www.linkedin.com/jobs/view/a-123');
   assert.equal(jobs[0].company, 'Agency'); assert.equal(jobs[0].location, 'Brussels');
 });
+
+test('only very recent postings are flagged as ultra recent', () => {
+  const { isUltraRecent } = require('../src/linkedin-search');
+  for (const time of ['Just now', '5 minutes ago', '1 hour ago', '2 hours ago']) assert.equal(isUltraRecent(time), true, time);
+  for (const time of ['11 hours ago', '12 hours ago', '21 hours ago', '1 day ago', '3 weeks ago']) assert.equal(isUltraRecent(time), false, time);
+});

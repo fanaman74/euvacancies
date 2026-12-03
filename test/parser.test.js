@@ -147,3 +147,18 @@ test('a single vacancy title decodes entities without becoming a roundup', () =>
   const post = { id: 44, date: '2026-11-14T12:00:00Z', link: 'https://euemployment.eu/job/', title: { rendered: 'Policy &amp; Research Officer' }, content: { rendered: '<p>Contract agent vacancy in Brussels. Deadline 27 November 2026.</p>' } };
   assert.equal(parsePost(post)[0].title, 'Policy & Research Officer');
 });
+
+test('indefinite contract emoji markers are recognised', () => {
+  const post = (marker) => ({
+    id: 1,
+    date: '2026-12-01T10:00:00Z',
+    link: 'https://euemployment.eu/example/',
+    title: { rendered: 'Roundup' },
+    content: { rendered: `<h2>Contract Agents</h2><p><strong>🇩🇰 DATA OFFICER | Contract Agent FG IV | EEA</strong></p><p>Agency: EEA<br>Location: Copenhagen, Denmark<br>⏰ Deadline: ⏰ 10 January 2027<br>Indefinite Contract Possibility: ${marker}</p>` },
+  });
+  assert.equal(parsePost(post('❌'))[0].indefiniteContract, false);
+  assert.equal(parsePost(post('✅'))[0].indefiniteContract, true);
+  assert.equal(parsePost(post('✔️'))[0].indefiniteContract, true);
+  assert.equal(parsePost(post('❌'))[0].deadlineDate, '2027-01-10');
+  assert.equal(parsePost(post('❌'))[0].deadlineText, '10 January 2027');
+});

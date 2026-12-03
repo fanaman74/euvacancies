@@ -295,14 +295,14 @@ function extractDeadlineText(text) {
 }
 
 function extractIndefinite(text) {
-  const match = text.match(/Indefinite Contract Possibility\s*:\s*(✅|✔�??|Yes|⛔|�?�|No)/i);
+  const match = text.match(/Indefinite Contract Possibility\s*:\s*(✅|✔️?|☑️?|Yes|⛔|❌|✖️?|🚫|No)/iu);
   if (!match) return null;
-  return !/no|⛔|�?�/i.test(match[1]);
+  return !/no|⛔|❌|✖|🚫/iu.test(match[1]);
 }
 
 function parseDeadline(raw, postDate) {
   if (!raw) return { date: null, text: '' };
-  const text = cleanText(raw).replace(/^[�?�📅\s:–—-]+/u, '');
+  const text = cleanText(raw).replace(/^[⏰⏳⌛📅📆🗓️\s:–—-]+/u, '');
   if (!text || /open until filled|rolling|asap|ongoing|not specified/i.test(text)) {
     return { date: null, text: text || '' };
   }
@@ -666,7 +666,7 @@ function buildJob(rawTitle, options) {
 function isTitleParagraph($element, section) {
   const text = cleanText($element.text());
   if (text.length < 8 || text.length > 220) return false;
-  if (/^(deadline|agency|location|salary|apply|indefinite|👉|�?�|🙋|👨|view |quick navigation|background information|what |who |competitive)/i.test(text)) return false;
+  if (/^(deadline|agency|location|salary|apply|indefinite|👉|⏰|⏳|📍|📅|💰|✅|❌|🙋|👨|view |quick navigation|background information|what |who |competitive)/i.test(text)) return false;
   const pipes = (text.match(/\|/g) || []).length;
   const strong = cleanText($element.find('strong').first().text());
   const hasContract = /contract agent|temporary agent|assistant|administrator|FG\s*(?:II|III|IV)|AST(?:\/SC)?\s*\d+|AD\s*\d/i.test(text);

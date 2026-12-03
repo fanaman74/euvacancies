@@ -20,6 +20,27 @@ function searchParams(query) {
   return { params, start, limit };
 }
 
+// "Just now", "5 minutes ago", "1 hour ago", "2 hours ago" — but not "11 hours ago".
+function isUltraRecent(time) {
+  return /\bjust now\b|\b\d+\s*(?:min|mins|minutes?)\b|\b[12]\s*(?:hr|hrs|hours?)\b/i.test(time);
+}
+
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX = 20;
+const hits = new Map();
+
+function rateLimited(ip) {
+  const now = Date.now();
+  const entry = hits.get(ip);
+  if (!entry || now - entry.start > RATE_WINDOW_MS) {
+    if (hits.size >= 5000) hits.clear();
+    hits.set(ip, { start: now, count: 1 });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > RATE_MAX;
+}
+
 function parseJobs(html) {
   const $ = cheerio.load(html), jobs = [];
   $('li').each((_, item) => {
@@ -37,7 +58,7 @@ function parseJobs(html) {
     jobs.push({ id: el.find('[data-entity-urn]').first().attr('data-entity-urn') || link, title,
       company: el.find('.base-search-card__subtitle').first().text().trim() || 'Not specified',
       location: el.find('.job-search-card__location').first().text().trim() || 'Not specified',
-      time, datetime: timeEl.attr('datetime') || '', link, isUltraRecent: /minute|min|1 hour|2 hour/i.test(time) });
+      time, datetime: timeEl.attr('datetime') || '', link, isUltraRecent: isUltraRecent(time) });
   });
   return jobs;
 }
@@ -48,9 +69,13 @@ async function linkedinSearch(req, res) {
   const key = `${params}&start=${start}&limit=${limit}`;
   const cached = cache.get(key);
   if (cached && Date.now() - cached.at < TTL) return res.json({ ...cached.result, cached: true });
+  if (rateLimited(req.ip || 'unknown')) {
+    res.set('Retry-After', '60');
+    return res.status(429).json({ success: false, error: 'Too many searches. Please wait a minute and try again.', directUrl });
+  }
   try {
     const offsets = Array.from({ length: Math.ceil(limit / 10) }, (_, i) => start + i * 10);
-    const pages = await Promise.all(offsets.map(async offset => {
+    const settled = await Promise.allSettled(offsets.map(async offset => {
       const pageParams = new URLSearchParams(params); pageParams.set('start', String(offset));
       const response = await fetch(`https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?${pageParams}`, {
         headers: { 'Accept': 'text/html', 'Accept-Language': 'en-US,en;q=0.9', 'User-Agent': 'Mozilla/5.0' },
@@ -59,6 +84,10 @@ async function linkedinSearch(req, res) {
       if (!response.ok) throw new Error(`LinkedIn returned HTTP ${response.status}`);
       return parseJobs(await response.text());
     }));
+    // Keep the leading pages that succeeded; a failed later page shouldn't discard earlier results.
+    const firstFailure = settled.findIndex(outcome => outcome.status === 'rejected');
+    if (firstFailure === 0) throw settled[0].reason;
+    const pages = settled.slice(0, firstFailure === -1 ? settled.length : firstFailure).map(outcome => outcome.value);
     const seen = new Set();
     const jobs = pages.flat().filter(job => !seen.has(job.id) && seen.add(job.id)).slice(0, limit);
     const result = { success: true, jobs, count: jobs.length, directUrl, hasMore: pages.at(-1).length >= 10, cached: false };
@@ -71,4 +100,4 @@ async function linkedinSearch(req, res) {
   }
 }
 
-module.exports = { linkedinSearch, parseJobs, searchParams };
+module.exports = { linkedinSearch, parseJobs, searchParams, isUltraRecent };

@@ -46,6 +46,21 @@ function normalisePost(post) {
   };
 }
 
+// Use the real WordPress id so fallback posts match API posts and editions aren't counted twice.
+function wordpressPostId($post) {
+  const shortlink = $post('link[rel="shortlink"]').attr('href') || '';
+  const fromShortlink = shortlink.match(/[?&]p=(\d+)/);
+  if (fromShortlink) return Number(fromShortlink[1]);
+  const apiLink = $post('link[rel="alternate"][type="application/json"]').attr('href') || '';
+  const fromApi = apiLink.match(/\/wp\/v2\/posts\/(\d+)/);
+  if (fromApi) return Number(fromApi[1]);
+  const bodyClass = $post('body').attr('class') || '';
+  const fromBody = bodyClass.match(/\bpostid-(\d+)\b/);
+  if (fromBody) return Number(fromBody[1]);
+  const fromArticle = ($post('article[id^="post-"]').first().attr('id') || '').match(/^post-(\d+)$/);
+  return fromArticle ? Number(fromArticle[1]) : null;
+}
+
 async function fetchViaCategoryPage() {
   const response = await fetchWithTimeout(CATEGORY_URL, { headers: { accept: 'text/html' } }, 30_000);
   const html = await response.text();
@@ -71,8 +86,13 @@ async function fetchViaCategoryPage() {
         || $post('meta[property="article:published_time"]').attr('content')
         || new Date().toISOString();
       const slug = link.replace(/\/$/, '').split('/').pop();
+      const id = wordpressPostId($post);
+      if (!id) {
+        console.warn(`[sync] fallback could not find a WordPress post id for ${link}; skipping it`);
+        continue;
+      }
       posts.push({
-        id: Math.abs([...slug].reduce((hash, char) => ((hash << 5) - hash + char.charCodeAt(0)) | 0, 0)),
+        id,
         date,
         modified: date,
         slug,
@@ -178,7 +198,8 @@ const UPSERT_SQL = `
     END,
     last_seen_at = now(),
     raw = EXCLUDED.raw
-  WHERE EXCLUDED.source_published_at >= jobs.source_published_at
+  WHERE jobs.source_published_at IS NULL
+     OR EXCLUDED.source_published_at >= jobs.source_published_at
 `;
 
 async function upsertJob(job) {
@@ -411,4 +432,9 @@ async function getLastSync() {
   return result.rows[0] || null;
 }
 
-module.exports = { runSync, fetchVacancyPosts, getLastSync, CATEGORY_URL };
+// Resolves once any in-progress sync settles; never rejects.
+async function waitForSync() {
+  if (inFlight) await inFlight.catch(() => {});
+}
+
+module.exports = { runSync, waitForSync, fetchVacancyPosts, getLastSync, CATEGORY_URL };

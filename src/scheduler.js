@@ -8,13 +8,14 @@ const SCHEDULE = process.env.SYNC_CRON || '0 9 * * *';
 
 let task = null;
 
-function startScheduler() {
+function startScheduler({ onComplete } = {}) {
   if (task) return task;
   task = cron.schedule(
     SCHEDULE,
     async () => {
       try {
         await runSync({ trigger: 'cron' });
+        onComplete?.();
       } catch (error) {
         console.error('[scheduler] daily sync failed', error);
       }
